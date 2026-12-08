@@ -1,3 +1,30 @@
 language: node_js
+dist: focal
 node_js:
 - '0.10'
+addons:
+  apt:
+    packages:
+    - apache2
+    - libapache2-mod-php
+    - libnss3
+    - libatk-bridge2.0-0
+    - libgbm1
+    - libxkbcommon0
+    - libgtk-3-0
+    - libasound2
+    - libxss1
+    - libdrm2
+script:
+# Build dist/ with node 0.10 (upstream `grunt` default minus the jsonlint/jshint/jscs lint gates)
+- ./node_modules/.bin/grunt build:*:* uglify dist:* compare_size
+# Serve the repo with Apache + mod_php (the suite's ajax fixtures are PHP). Apache, not
+# `php -S`: the built-in server runs scripts serially per worker, so a request queued
+# behind data/core/dont_return.php's 30s sleep stalls an unrelated iframe test.
+- sudo sed -i -e "s/^export APACHE_RUN_USER=.*/export APACHE_RUN_USER=$(id -un)/" -e "s/^export APACHE_RUN_GROUP=.*/export APACHE_RUN_GROUP=$(id -gn)/" /etc/apache2/envvars
+- printf '<VirtualHost *:80>\n\tDocumentRoot %s\n\t<Directory %s>\n\t\tRequire all granted\n\t</Directory>\n</VirtualHost>\n' "$TRAVIS_BUILD_DIR" "$TRAVIS_BUILD_DIR" | sudo tee /etc/apache2/sites-available/000-default.conf
+- sudo service apache2 restart && curl -fsS "http://127.0.0.1/test/data/name.php?name=foo"
+# Run the QUnit browser suite (test/index.html) in headless Chrome
+- curl -fsSL -o /tmp/chrome-linux64.zip https://storage.googleapis.com/chrome-for-testing-public/121.0.6167.85/linux64/chrome-linux64.zip && unzip -q /tmp/chrome-linux64.zip -d /tmp
+- source ~/.nvm/nvm.sh && nvm install 18 && mkdir -p /tmp/seal-runner && (cd /tmp/seal-runner && npm init -y > /dev/null && PUPPETEER_SKIP_DOWNLOAD=1 npm install --no-audit --no-fund puppeteer-core@21.11.0)
+- SEAL_CHROME=/tmp/chrome-linux64/chrome NODE_PATH=/tmp/seal-runner/node_modules node test/seal-qunit-runner.js "http://127.0.0.1/test/index.html"

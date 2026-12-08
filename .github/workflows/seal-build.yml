@@ -1,0 +1,70 @@
+name: seal-build
+
+# Build-and-pack only: the test suite runs on Travis (.travis.yml).
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Resolve dependencies as they were at the 1.11.1 release (uglify-js 2.4.13).
+      NPM_CONFIG_REGISTRY: https://:2014-05-01T18%3A05%3A32.863000Z@time-machines-npm.sealsecurity.io/
+      NODE_DIST: node-v0.10.48-linux-x64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache node 0.10 and npm downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/node010
+          key: ${{ runner.os }}-${{ runner.arch }}-node0.10-npm-${{ hashFiles('package.json') }}
+
+      - name: Install node 0.10 (release-era runtime) and faketime
+        run: |
+          if [ ! -x ~/node010/$NODE_DIST/bin/node ]; then
+            mkdir -p ~/node010 && curl -fsSL https://nodejs.org/dist/v0.10.48/$NODE_DIST.tar.gz | tar xz -C ~/node010
+          fi
+          echo ~/node010/$NODE_DIST/bin >> "$GITHUB_PATH"
+          sudo apt-get update -q && sudo apt-get install -y -q faketime
+
+      - name: Install dependencies
+        run: |
+          node -v && npm -v
+          npm install
+
+      # The release build stamps the current date into dist/ (jquery.js "Date:" header,
+      # copyright year in the jquery.min.js banner); run it at the release timestamp.
+      - name: Build dist (grunt, without the lint tasks)
+        run: TZ=UTC faketime '2014-05-01 17:42:05' node node_modules/grunt-cli/bin/grunt build:*:* uglify dist:*
+
+      # dist/cdn/* comes from build/release.js makeReleaseCopies(), run through its
+      # generateArtifacts() hook (grunt already ran above).
+      - name: Generate release copies (dist/cdn)
+        run: |
+          mkdir -p /tmp/reldeps && (cd /tmp/reldeps && npm install shelljs@0.2.6)
+          NODE_PATH=/tmp/reldeps/node_modules node -e '
+            var Release = { newVersion: "1.11.1", preRelease: false, exec: function() {}, define: function( o ) { Release.o = o; } };
+            require( "./build/release.js" )( Release );
+            Release.o.generateArtifacts( function( files ) { console.log( "release artifacts: " + files.join( ", " ) ); } );'
+          ls -l dist dist/cdn
+
+      - name: Pack
+        run: |
+          rm -rf .github
+          mkdir -p seal-out
+          npm pack
+          mv jquery-1.11.1.tgz seal-out/
+          tar tzf seal-out/jquery-1.11.1.tgz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jquery-npm
+          path: seal-out/jquery-1.11.1.tgz
+          if-no-files-found: error
